@@ -5,6 +5,7 @@ if /i not "%SystemDrive%"=="X:" (
   echo Execute somente no CMD do WinRE, unidade X:.
   exit /b 1
 )
+if /i "%~1"=="chrome" goto chrome
 set "OS=C:"
 set "BASE=X:\DiagWinRE"
 set "REPORT=%BASE%\relatorio.txt"
@@ -144,3 +145,27 @@ if errorlevel 2 (
   >>"%REPORT%" echo %~2 : encontrado
 )
 exit /b 0
+
+:chrome
+rem Optional Chrome startup diagnostics only; no security flags or policy changes.
+set "CHROME=C:\Program Files\Google\Chrome\Application\chrome.exe"
+if not exist "%CHROME%" set "CHROME=C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
+if not exist "%CHROME%" (
+  echo Chrome nao localizado nos caminhos padrao.
+  exit /b 2
+)
+set "CHLOG=X:\chrome-%RANDOM%-%RANDOM%.log"
+if exist "%CHLOG%" exit /b 3
+set "CHROME_LOG_FILE=%CHLOG%"
+echo Iniciando Chrome com registro de diagnostico...
+start "" /wait "%CHROME%" --enable-logging --v=1 --log-file="%CHLOG%"
+set "RC=%errorlevel%"
+echo Codigo de saida: %RC%
+if exist "%CHLOG%" (
+  echo Log: %CHLOG%
+  echo Revise e oculte dados sensiveis antes de compartilhar.
+  notepad "%CHLOG%"
+) else (
+  echo Nenhum log foi criado. O Chrome pode ter falhado antes de inicializar.
+)
+exit /b %RC%
