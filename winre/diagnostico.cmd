@@ -6,6 +6,7 @@ if /i not "%SystemDrive%"=="X:" (
   exit /b 1
 )
 if /i "%~1"=="chrome" goto chrome
+if /i "%~1"=="compare" goto compare
 set "OS=C:"
 set "BASE=X:\DiagWinRE"
 set "REPORT=%BASE%\relatorio.txt"
@@ -169,3 +170,171 @@ if exist "%CHLOG%" (
   echo Nenhum log foi criado. O Chrome pode ter falhado antes de inicializar.
 )
 exit /b %RC%
+
+:compare
+rem Work on isolated copies in RAM. Never load C: hives or import WIM data.
+set "CFG=C:\Windows\System32\config"
+if not exist "%CFG%\SYSTEM" goto cmp_target_error
+if not exist "C:\Windows\System32\ntoskrnl.exe" goto cmp_target_error
+set "REG=X:\Windows\System32\reg.exe"
+if not exist "%REG%" set "REG=C:\Windows\System32\reg.exe"
+if not exist "%REG%" (
+  echo reg.exe indisponivel. Comparacao cancelada.
+  exit /b 3
+)
+set "FIND=X:\Windows\System32\findstr.exe"
+if not exist "%FIND%" set "FIND=C:\Windows\System32\findstr.exe"
+set "WIM=C:\RecoverySource\sources\install.wim"
+set "SEVEN=X:\7Zip\7z.exe"
+set "TAG=%RANDOM%_%RANDOM%"
+set "WORK=X:\DiagWinRE\cmp_%TAG%"
+if exist "%WORK%" exit /b 4
+md "%WORK%" || exit /b 4
+set "REPORT=%WORK%\comparacao.txt"
+set "CV=Microsoft\Windows\CurrentVersion"
+set "NT=Microsoft\Windows NT\CurrentVersion"
+set "WARN="
+set "CANDIDATE="
+for %%S in (A B W) do for %%K in (MS CL CV NT SBS CBS WL PL UN SV ED BL UB SH UI) do set "%%S_%%K=--"
+for %%S in (A B W) do set "%%S_count=--"
+echo Comparando copias locais em X: sem importar dados no Windows instalado.
+>"%REPORT%" echo COMPARACAO SOFTWARE - v3 - consulta offline
+>>"%REPORT%" echo A = Windows em C:   B = software-backup.hiv   W = WIM 6, referencia
+call :cmp_source A "%CFG%\SOFTWARE"
+call :cmp_source B "C:\software-backup.hiv"
+call :cmp_source W "%WIM%"
+>>"%REPORT%" echo.
+>>"%REPORT%" echo A   B   W    Chave ou valor consultado
+>>"%REPORT%" echo %A_MS%  %B_MS%  %W_MS%   Microsoft
+>>"%REPORT%" echo %A_CL%  %B_CL%  %W_CL%   Classes
+>>"%REPORT%" echo %A_CV%  %B_CV%  %W_CV%   Windows\CurrentVersion
+>>"%REPORT%" echo %A_NT%  %B_NT%  %W_NT%   Windows NT\CurrentVersion
+>>"%REPORT%" echo %A_SBS%  %B_SBS%  %W_SBS%   SideBySide
+>>"%REPORT%" echo %A_CBS%  %B_CBS%  %W_CBS%   Component Based Servicing
+>>"%REPORT%" echo %A_WL%  %B_WL%  %W_WL%   Winlogon
+>>"%REPORT%" echo %A_PL%  %B_PL%  %W_PL%   ProfileList
+>>"%REPORT%" echo %A_UN%  %B_UN%  %W_UN%   Uninstall
+>>"%REPORT%" echo %A_SV%  %B_SV%  %W_SV%   Svchost
+>>"%REPORT%" echo %A_ED%  %B_ED%  %W_ED%   NT: EditionID
+>>"%REPORT%" echo %A_BL%  %B_BL%  %W_BL%   NT: CurrentBuild
+>>"%REPORT%" echo %A_UB%  %B_UB%  %W_UB%   NT: UBR
+>>"%REPORT%" echo %A_SH%  %B_SH%  %W_SH%   Winlogon: Shell
+>>"%REPORT%" echo %A_UI%  %B_UI%  %W_UI%   Winlogon: Userinit
+>>"%REPORT%" echo Consultas OK de 15: A=%A_count%   B=%B_count%   W=%W_count%
+>>"%REPORT%" echo OK=lido  NF=nao encontrado  AD=acesso negado  ??=erro  --=sem teste
+>>"%REPORT%" echo A presenca nao comprova integridade. O WIM nao e backup deste PC.
+>>"%REPORT%" echo.
+>>"%REPORT%" echo Possiveis copias renomeadas na pasta config, sem abrir:
+for %%F in (SOFTWARE.old SOFTWARE.bak SOFTWARE.orig SOFTWARE.sav SOFTWARE.bkp SOFTWARE.backup SOFTWARE.bad SOFTWARE.001) do if exist "%CFG%\%%F" (
+  call :file "%CFG%\%%F" "%%F"
+  set "CANDIDATE=1"
+)
+if not defined CANDIDATE >>"%REPORT%" echo Nenhuma com os nomes testados.
+if defined WARN >>"%REPORT%" echo ATENCAO: uma copia ficou montada no WinRE. Ela e temporaria.
+echo Relatorio temporario: %REPORT%
+notepad "%REPORT%"
+if defined WARN exit /b 6
+if "%A_count%"=="--" exit /b 7
+exit /b 0
+
+:cmp_target_error
+echo O Windows esperado em C: nao esta acessivel. Confira a unidade e o BitLocker com a TI.
+exit /b 2
+
+:cmp_source
+set "COL=%~1"
+set "D=%WORK%\%COL%"
+set "MOUNT=HKLM\DiagCmp_%TAG%_%COL%"
+if not exist "%~2" (
+  >>"%REPORT%" echo %COL%: arquivo nao localizado ou inacessivel.
+  exit /b 0
+)
+if exist "%D%" goto cmp_dir_error
+md "%D%" || goto cmp_dir_error
+if "%COL%"=="W" goto cmp_wim
+copy /b "%~2" "%D%\SOFTWARE" >nul 2>&1 || goto cmp_copy_error
+rem A zero-length transaction log has no data to replay.
+for %%L in (LOG1 LOG2) do if exist "%~2.%%L" for %%I in ("%~2.%%L") do if not "%%~zI"=="0" (
+  copy /b "%~2.%%L" "%D%\SOFTWARE.%%L" >nul 2>&1 || goto cmp_copy_error
+)
+goto cmp_load
+
+:cmp_wim
+if not exist "%SEVEN%" (
+  >>"%REPORT%" echo W: 7-Zip indisponivel em X:\7Zip. Resultados de A e B independentes.
+  exit /b 0
+)
+echo Lendo apenas SOFTWARE do indice 6 do install.wim...
+"%SEVEN%" e -tWIM -bd -aos -o"%D%" "%WIM%" "6\Windows\System32\config\SOFTWARE" >nul 2>&1
+if not "%errorlevel%"=="0" goto cmp_copy_error
+if not exist "%D%\SOFTWARE" goto cmp_copy_error
+
+:cmp_load
+if exist "X:\Windows\System32\attrib.exe" X:\Windows\System32\attrib.exe -R "%D%\SOFTWARE" >nul 2>&1
+for %%I in ("%D%\SOFTWARE") do >>"%REPORT%" echo %COL%: %%~zI bytes antes de carregar a copia.
+"%REG%" query "%MOUNT%" >nul 2>&1
+if "%errorlevel%"=="0" (
+  >>"%REPORT%" echo %COL%: nome de montagem ocupado. Teste ignorado.
+  goto cmp_clean
+)
+"%REG%" load "%MOUNT%" "%D%\SOFTWARE" >nul 2>&1
+if not "%errorlevel%"=="0" (
+  >>"%REPORT%" echo %COL%: nao foi possivel carregar a copia. Resultado inconclusivo.
+  goto cmp_clean
+)
+set /a hits=0 >nul
+call :cmp_probe MS "Microsoft"
+call :cmp_probe CL "Classes"
+call :cmp_probe CV "%CV%"
+call :cmp_probe NT "%NT%"
+call :cmp_probe SBS "%CV%\SideBySide"
+call :cmp_probe CBS "%CV%\Component Based Servicing"
+call :cmp_probe WL "%NT%\Winlogon"
+call :cmp_probe PL "%NT%\ProfileList"
+call :cmp_probe UN "%CV%\Uninstall"
+call :cmp_probe SV "%NT%\Svchost"
+call :cmp_probe ED "%NT%" EditionID
+call :cmp_probe BL "%NT%" CurrentBuild
+call :cmp_probe UB "%NT%" UBR
+call :cmp_probe SH "%NT%\Winlogon" Shell
+call :cmp_probe UI "%NT%\Winlogon" Userinit
+set "%COL%_count=%hits%"
+"%REG%" unload "%MOUNT%" >nul 2>&1
+if not "%errorlevel%"=="0" (
+  set "WARN=1"
+  exit /b 6
+)
+goto cmp_clean
+
+:cmp_dir_error
+>>"%REPORT%" echo %COL%: nao foi possivel preparar a pasta temporaria em X:.
+exit /b 0
+
+:cmp_copy_error
+>>"%REPORT%" echo %COL%: falha de copia ou extracao. Confira o espaco em X: e a origem.
+goto cmp_clean
+
+:cmp_clean
+rem Only this run's temporary files on the WinRE RAM drive.
+for %%F in (SOFTWARE SOFTWARE.LOG1 SOFTWARE.LOG2 err.txt) do if exist "%D%\%%F" del /a /f /q "%D%\%%F" >nul 2>&1
+exit /b 0
+
+:cmp_probe
+if "%~3"=="" (
+  "%REG%" query "%MOUNT%\%~2" >nul 2>"%D%\err.txt"
+) else (
+  "%REG%" query "%MOUNT%\%~2" /v "%~3" >nul 2>"%D%\err.txt"
+)
+if "%errorlevel%"=="0" (
+  set "%COL%_%~1=OK"
+  set /a hits+=1 >nul
+  exit /b 0
+)
+rem Unknown language or error stays inconclusive, never presumed missing.
+set "%COL%_%~1=??"
+if not exist "%FIND%" exit /b 0
+"%FIND%" /i /l /c:"unable to find the specified registry key or value" "%D%\err.txt" >nul 2>&1
+if "%errorlevel%"=="0" set "%COL%_%~1=NF"
+"%FIND%" /i /l /c:"Access is denied" /c:"Acesso negado" "%D%\err.txt" >nul 2>&1
+if "%errorlevel%"=="0" set "%COL%_%~1=AD"
+exit /b 0
