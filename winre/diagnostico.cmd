@@ -7,6 +7,11 @@ if /i not "%SystemDrive%"=="X:" (
 )
 if /i "%~1"=="chrome" goto chrome
 if /i "%~1"=="compare" goto compare
+if /i "%~1"=="teste" goto compare
+if not "%~1"=="" (
+  echo Modos validos: compare, teste, chrome ou sem argumento.
+  exit /b 1
+)
 set "OS=C:"
 set "BASE=X:\DiagWinRE"
 set "REPORT=%BASE%\relatorio.txt"
@@ -58,12 +63,8 @@ if not errorlevel 1 (
   >>"%REPORT%" echo Nome temporario ocupado; consulta ignorada.
   goto afterreg
 )
-copy /b /y "%CFG%\SOFTWARE" "%WORK%\SOFTWARE" >nul 2>&1
-if errorlevel 1 (
-  >>"%REPORT%" echo Nao foi possivel copiar SOFTWARE para X:.
-  goto afterreg
-)
-for %%F in (SOFTWARE.LOG1 SOFTWARE.LOG2) do if exist "%CFG%\%%F" copy /b /y "%CFG%\%%F" "%WORK%\%%F" >nul 2>&1
+call :stage "%CFG%\SOFTWARE" "%WORK%"
+if errorlevel 1 goto afterreg
 "%REG%" load "%KEY%" "%WORK%\SOFTWARE" >nul 2>&1
 if errorlevel 1 (
   >>"%REPORT%" echo Nao foi possivel carregar a copia do SOFTWARE.
@@ -197,8 +198,9 @@ set "WARN="
 set "CANDIDATE="
 for %%S in (A B W) do for %%K in (MS CL CV NT SBS CBS WL PL UN SV ED BL UB SH UI) do set "%%S_%%K=--"
 for %%S in (A B W) do set "%%S_count=--"
+if /i "%~1"=="teste" goto lab
 echo Comparando copias locais em X: sem importar dados no Windows instalado.
->"%REPORT%" echo COMPARACAO SOFTWARE - v3 - consulta offline
+>"%REPORT%" echo COMPARACAO SOFTWARE - v4 - consulta offline
 >>"%REPORT%" echo A = Windows em C:   B = software-backup.hiv   W = WIM 6, referencia
 call :cmp_source A "%CFG%\SOFTWARE"
 call :cmp_source B "C:\software-backup.hiv"
@@ -251,12 +253,11 @@ if not exist "%~2" (
 )
 if exist "%D%" goto cmp_dir_error
 md "%D%" || goto cmp_dir_error
+set "HIVE=%D%\SOFTWARE"
 if "%COL%"=="W" goto cmp_wim
-copy /b "%~2" "%D%\SOFTWARE" >nul 2>&1 || goto cmp_copy_error
-rem A zero-length transaction log has no data to replay.
-for %%L in (LOG1 LOG2) do if exist "%~2.%%L" for %%I in ("%~2.%%L") do if not "%%~zI"=="0" (
-  copy /b "%~2.%%L" "%D%\SOFTWARE.%%L" >nul 2>&1 || goto cmp_copy_error
-)
+call :stage "%~2" "%D%"
+if errorlevel 1 goto cmp_clean
+set "HIVE=%D%\%~nx2"
 goto cmp_load
 
 :cmp_wim
@@ -270,35 +271,19 @@ if not "%errorlevel%"=="0" goto cmp_copy_error
 if not exist "%D%\SOFTWARE" goto cmp_copy_error
 
 :cmp_load
-if exist "X:\Windows\System32\attrib.exe" X:\Windows\System32\attrib.exe -R "%D%\SOFTWARE" >nul 2>&1
-for %%I in ("%D%\SOFTWARE") do >>"%REPORT%" echo %COL%: %%~zI bytes antes de carregar a copia.
+if exist "X:\Windows\System32\attrib.exe" X:\Windows\System32\attrib.exe -R "%HIVE%" >nul 2>&1
+for %%I in ("%HIVE%") do >>"%REPORT%" echo %COL%: %%~zI bytes antes de carregar a copia.
 "%REG%" query "%MOUNT%" >nul 2>&1
 if "%errorlevel%"=="0" (
   >>"%REPORT%" echo %COL%: nome de montagem ocupado. Teste ignorado.
   goto cmp_clean
 )
-"%REG%" load "%MOUNT%" "%D%\SOFTWARE" >nul 2>&1
+"%REG%" load "%MOUNT%" "%HIVE%" >nul 2>&1
 if not "%errorlevel%"=="0" (
   >>"%REPORT%" echo %COL%: nao foi possivel carregar a copia. Resultado inconclusivo.
   goto cmp_clean
 )
-set /a hits=0 >nul
-call :cmp_probe MS "Microsoft"
-call :cmp_probe CL "Classes"
-call :cmp_probe CV "%CV%"
-call :cmp_probe NT "%NT%"
-call :cmp_probe SBS "%CV%\SideBySide"
-call :cmp_probe CBS "%CV%\Component Based Servicing"
-call :cmp_probe WL "%NT%\Winlogon"
-call :cmp_probe PL "%NT%\ProfileList"
-call :cmp_probe UN "%CV%\Uninstall"
-call :cmp_probe SV "%NT%\Svchost"
-call :cmp_probe ED "%NT%" EditionID
-call :cmp_probe BL "%NT%" CurrentBuild
-call :cmp_probe UB "%NT%" UBR
-call :cmp_probe SH "%NT%\Winlogon" Shell
-call :cmp_probe UI "%NT%\Winlogon" Userinit
-set "%COL%_count=%hits%"
+call :scan
 "%REG%" unload "%MOUNT%" >nul 2>&1
 if not "%errorlevel%"=="0" (
   set "WARN=1"
@@ -316,7 +301,7 @@ goto cmp_clean
 
 :cmp_clean
 rem Only this run's temporary files on the WinRE RAM drive.
-for %%F in (SOFTWARE SOFTWARE.LOG1 SOFTWARE.LOG2 err.txt) do if exist "%D%\%%F" del /a /f /q "%D%\%%F" >nul 2>&1
+for %%F in (SOFTWARE SOFTWARE.LOG1 SOFTWARE.LOG2 software-backup.hiv software-backup.hiv.LOG1 software-backup.hiv.LOG2 err.txt check.txt) do if exist "%D%\%%F" del /a /f /q "%D%\%%F" >nul 2>&1
 exit /b 0
 
 :cmp_probe
@@ -338,3 +323,203 @@ if "%errorlevel%"=="0" set "%COL%_%~1=NF"
 "%FIND%" /i /l /c:"Access is denied" /c:"Acesso negado" "%D%\err.txt" >nul 2>&1
 if "%errorlevel%"=="0" set "%COL%_%~1=AD"
 exit /b 0
+
+:scan
+set /a hits=0 >nul
+call :cmp_probe MS "Microsoft"
+call :cmp_probe CL "Classes"
+call :cmp_probe CV "%CV%"
+call :cmp_probe NT "%NT%"
+call :cmp_probe SBS "%CV%\SideBySide"
+call :cmp_probe CBS "%CV%\Component Based Servicing"
+call :cmp_probe WL "%NT%\Winlogon"
+call :cmp_probe PL "%NT%\ProfileList"
+call :cmp_probe UN "%CV%\Uninstall"
+call :cmp_probe SV "%NT%\Svchost"
+call :cmp_probe ED "%NT%" EditionID
+call :cmp_probe BL "%NT%" CurrentBuild
+call :cmp_probe UB "%NT%" UBR
+call :cmp_probe SH "%NT%\Winlogon" Shell
+call :cmp_probe UI "%NT%\Winlogon" Userinit
+set "%COL%_count=%hits%"
+exit /b 0
+
+:stage
+rem XCOPY /H handles hidden and system logs. Both arguments are internal.
+set "XC=X:\Windows\System32\xcopy.exe"
+if not exist "%XC%" set "XC=C:\Windows\System32\xcopy.exe"
+if not exist "%XC%" (
+  >>"%REPORT%" echo XCOPY indisponivel. Copia cancelada.
+  exit /b 1
+)
+if /i not "%~d2"=="X:" exit /b 1
+if not exist "%~2\" exit /b 1
+call :part "%~1" "%~2"
+if errorlevel 1 exit /b 1
+call :logpart "%~1.LOG1" "%~2"
+if errorlevel 1 exit /b 1
+call :logpart "%~1.LOG2" "%~2"
+exit /b %errorlevel%
+
+:logpart
+if not exist "%~1" (
+  >>"%REPORT%" echo %~nx1 ausente ou inacessivel.
+  exit /b 0
+)
+if "%~z1"=="0" (
+  >>"%REPORT%" echo %~nx1 vazio, ignorado.
+  exit /b 0
+)
+:part
+if not exist "%~1" goto part_error
+if "%~z1"=="" goto part_error
+if "%~z1"=="0" goto part_error
+"%XC%" /h /y "%~1" "%~2" <nul >nul 2>&1
+if errorlevel 1 goto part_error
+if not exist "%~2\%~nx1" goto part_error
+for %%I in ("%~2\%~nx1") do if not "%%~zI"=="%~z1" goto part_error
+>>"%REPORT%" echo %~nx1 copiado em X: - %~z1 bytes.
+exit /b 0
+
+:part_error
+>>"%REPORT%" echo ERRO copiando %~nx1 para X:. Verifique acesso e espaco.
+exit /b 1
+
+:lab
+rem This mode handles only the private scratch hive, never the live SOFTWARE key.
+set "REPORT=%WORK%\teste.txt"
+set "D=%WORK%\Lab"
+set "MOUNT=HKLM\DiagLab_%TAG%"
+set "WL=%MOUNT%\%NT%\Winlogon"
+set "RC=1"
+set "SH_ACTION=sem teste"
+set "UI_ACTION=sem teste"
+set "FAILED="
+set "T_count=--"
+for %%K in (MS CL CV NT SBS CBS WL PL UN SV ED BL UB SH UI) do set "T_%%K=--"
+if /i not "%SystemRoot%"=="X:\Windows" exit /b 2
+if not exist "X:\Windows\System32\reg.exe" exit /b 3
+set "REG=X:\Windows\System32\reg.exe"
+md "%D%" || exit /b 4
+echo Teste v4 apenas em X:. Nenhum reparo ou reinicio.
+>"%REPORT%" echo TESTE v4 - SOFTWARE em X: - INICIALIZACAO NAO TESTADA
+if errorlevel 1 exit /b 4
+>>"%REPORT%" echo C: usado apenas para leitura. Nenhum dado enviado.
+call :stage "%CFG%\SOFTWARE" "%D%"
+if errorlevel 1 goto lab_end
+if not exist "%FIND%" (
+  >>"%REPORT%" echo FINDSTR indisponivel. Teste interrompido.
+  goto lab_end
+)
+"%REG%" query "%MOUNT%" >nul 2>&1
+if not errorlevel 1 (
+  >>"%REPORT%" echo Nome temporario ja em uso. Teste cancelado.
+  goto lab_end
+)
+"%REG%" load "%MOUNT%" "%D%\SOFTWARE" >nul 2>&1
+if errorlevel 1 goto lab_load_error
+set "COL=A"
+call :scan
+if not "%A_NT%"=="OK" goto lab_skip
+if not "%A_WL%"=="OK" if not "%A_WL%"=="NF" goto lab_skip
+if not "%A_SH%"=="OK" if not "%A_SH%"=="NF" goto lab_skip
+if not "%A_UI%"=="OK" if not "%A_UI%"=="NF" goto lab_skip
+call :lab_insert SH Shell "%A_SH%" "explorer.exe" "C:\Windows\explorer.exe"
+call :lab_insert UI Userinit "%A_UI%" "C:\Windows\System32\userinit.exe," "C:\Windows\System32\userinit.exe"
+goto lab_reload
+
+:lab_skip
+>>"%REPORT%" echo Consulta inconclusiva ou chave pai indisponivel. Sem inclusoes.
+set "FAILED=1"
+
+:lab_reload
+"%REG%" unload "%MOUNT%" >nul 2>&1
+if errorlevel 1 goto lab_unload_error
+"%REG%" load "%MOUNT%" "%D%\SOFTWARE" >nul 2>&1
+if errorlevel 1 goto lab_load_error
+set "COL=T"
+call :scan
+if "%SH_ACTION%"=="gravado" call :lab_check SH Shell "explorer.exe"
+if "%UI_ACTION%"=="gravado" call :lab_check UI Userinit "C:\Windows\System32\userinit.exe,"
+"%REG%" unload "%MOUNT%" >nul 2>&1
+if errorlevel 1 goto lab_unload_error
+if not defined FAILED set "RC=0"
+goto lab_end
+
+:lab_load_error
+>>"%REPORT%" echo ERRO ao abrir ou reabrir a copia. Resultado inconclusivo.
+goto lab_end
+
+:lab_unload_error
+>>"%REPORT%" echo ERRO ao descarregar %MOUNT%. Arquivo temporario mantido em X:.
+set "WARN=1"
+
+:lab_end
+>>"%REPORT%" echo.
+>>"%REPORT%" echo Antes    Depois Item
+>>"%REPORT%" echo %A_MS%       %T_MS%     Microsoft
+>>"%REPORT%" echo %A_CL%       %T_CL%     Classes
+>>"%REPORT%" echo %A_CV%       %T_CV%     Windows\CurrentVersion
+>>"%REPORT%" echo %A_NT%       %T_NT%     Windows NT\CurrentVersion
+>>"%REPORT%" echo %A_SBS%       %T_SBS%     SideBySide
+>>"%REPORT%" echo %A_CBS%       %T_CBS%     Component Based Servicing
+>>"%REPORT%" echo %A_WL%       %T_WL%     Winlogon
+>>"%REPORT%" echo %A_PL%       %T_PL%     ProfileList
+>>"%REPORT%" echo %A_UN%       %T_UN%     Uninstall
+>>"%REPORT%" echo %A_SV%       %T_SV%     Svchost
+>>"%REPORT%" echo %A_ED%       %T_ED%     NT: EditionID
+>>"%REPORT%" echo %A_BL%       %T_BL%     NT: CurrentBuild
+>>"%REPORT%" echo %A_UB%       %T_UB%     NT: UBR
+>>"%REPORT%" echo %A_SH%       %T_SH%     Winlogon: Shell
+>>"%REPORT%" echo %A_UI%       %T_UI%     Winlogon: Userinit
+>>"%REPORT%" echo OK=lido  NF=ausente  AD=acesso negado  ??=erro  --=sem teste
+>>"%REPORT%" echo Leituras de 15 antes=%A_count% depois=%T_count% itens.
+>>"%REPORT%" echo Shell - %SH_ACTION%
+>>"%REPORT%" echo Userinit - %UI_ACTION%
+if not "%RC%"=="0" >>"%REPORT%" echo Teste incompleto. Confira os avisos.
+>>"%REPORT%" echo OK indica presenca, sem validar integridade. Nenhum boot realizado.
+>>"%REPORT%" echo Nao copie o arquivo de teste para o Windows.
+if not defined WARN call :cmp_clean
+echo Relatorio: %REPORT%
+notepad "%REPORT%"
+exit /b %RC%
+
+:lab_insert
+rem Only the two literal defaults supplied by :lab. Never force an overwrite.
+if "%~3"=="OK" (
+  set "%~1_ACTION=existente, preservado"
+  exit /b 0
+)
+if not "%~3"=="NF" goto lab_insert_error
+if not exist "%~5" (
+  set "%~1_ACTION=executavel ausente ou inacessivel, ignorado"
+  set "FAILED=1"
+  exit /b 1
+)
+if /i not "%MOUNT%"=="HKLM\DiagLab_%TAG%" goto lab_insert_error
+if /i not "%D%"=="X:\DiagWinRE\cmp_%TAG%\Lab" goto lab_insert_error
+"%REG%" query "%MOUNT%\%NT%" >nul 2>&1
+if errorlevel 1 goto lab_insert_error
+"%REG%" add "%WL%" /v "%~2" /t REG_SZ /d "%~4" <nul >nul 2>&1
+if errorlevel 1 goto lab_insert_error
+set "%~1_ACTION=gravado"
+exit /b 0
+
+:lab_insert_error
+set "%~1_ACTION=inclusao falhou em X:"
+set "FAILED=1"
+exit /b 1
+
+:lab_check
+rem Only report status. Never evaluate or display the registry data.
+"%REG%" query "%WL%" /v "%~2" /t REG_SZ /f "%~3" /d /e >"%D%\check.txt" 2>nul
+if errorlevel 1 goto lab_check_error
+"%FIND%" /i /l /c:"REG_SZ" "%D%\check.txt" >nul 2>&1
+if errorlevel 1 goto lab_check_error
+set "%~1_ACTION=inserido e confirmado apos reabrir em X:"
+exit /b 0
+
+:lab_check_error
+set "%~1_ACTION=nao confirmado apos reabrir"
+set "FAILED=1"
+exit /b 1
